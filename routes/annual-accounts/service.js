@@ -1,4 +1,5 @@
 const AnnualAccountData = require("../../models/AnnualAccounts");
+const XviFcAnnualAccount = require("../../models/XviFcAnnualAccount");
 const ActionPlan = require('../../models/ActionPlans')
 const WaterRejuvenation = require('../../models/WaterRejenuvation&Recycling')
 const DUR = require('../../models/UtilizationReport')
@@ -1103,7 +1104,8 @@ exports.dataset = catchAsync(async (req, res) => {
     let { year, state, ulb, ulbId, type, category, nature, getQuery, globalName, getCount, skip, limit } = req.query;
     let finalData = [];
 
-    if (globalName) limit = 5000;
+    // Search filters the file names after the query, so fetch every row (15th FC + XVI FC).
+    if (globalName) limit = 10000;
 
     if (!category || !year || !type) {
       return res.status(400).json({
@@ -1135,8 +1137,13 @@ exports.dataset = catchAsync(async (req, res) => {
     if (type == 'pdf' || type == 'excel') {
       // 19-20 onwards
       if (Number(year.split("-")[1] > 19)) {
-        const query = await helper.getRawUlbsList19Onwards(year, state, ulb, ulbId, type, category, skip, limit);
-        finalData = await Ulb.aggregate(query);
+        if (type == 'pdf') {
+          const query = await helper.getRawPdfList19Onwards(year, state, ulb, ulbId, category, skip, limit);
+          finalData = await XviFcAnnualAccount.aggregate(query);
+        } else {
+          const query = await helper.getRawUlbsList19Onwards(year, state, ulb, ulbId, type, category, skip, limit);
+          finalData = await Ulb.aggregate(query);
+        }
       }
 
       // 2015-16 to 2018-19
