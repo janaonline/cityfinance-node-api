@@ -117,7 +117,8 @@ const getXviFcSlbData = async (ulb, compUlb, designYear, type) => {
     ]);
 
     const getUlbData = (ulbId) => {
-        const form = forms.find(({ ulb }) => String(ulb?._id) === String(ulbId));
+        // equals() also matches upper-case ids.
+        const form = forms.find(({ ulb }) => ulb?._id.equals(ulbId));
         if (!form) return [];
 
         return indicators.map(({ key, label, meta, placeholder }) => ({

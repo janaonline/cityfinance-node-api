@@ -274,24 +274,23 @@ module.exports.getRawUlbsList19Onwards = async (year = "2021-22", stateId = null
             // "aaData.modifiedAt": -1
             //   }
             // },
-            ...(limit === null ? [] : [{ $skip: Number(skip) }, { $limit: Number(limit) }])
+            { $skip: Number(skip) },
+            { $limit: Number(limit) }
         ]
     } catch (error) {
         console.error("Failed to create query: ", error);
     }
 };
 
-/* Get the list of ULBs whose raw PDFs are available, 2019-20 onwards: XVI FC first, then 15th FC.
-   Run on XviFcAnnualAccount. Both sources return the same row shape and share one skip/limit. */
-module.exports.getRawPdfList19Onwards = async (year, stateId = null, ulbName = null, ulbId = null, category, skip = 0, limit = 10) => {
+/* Get the list of ULBs whose XVI FC raw PDFs are available. Run on XviFcAnnualAccount.
+   Returns one document: the requested page (same row shape as getRawUlbsList19Onwards) and the total count. */
+module.exports.getXviFcPdfList = (year, stateId, ulbName, ulbId, skip, limit) => {
     const ulbMatch = { "ulbData.isPublish": true };
 
     if (ulbId) ulbMatch["ulbData._id"] = ObjectId(ulbId);
     else if (ulbName) ulbMatch["ulbData.name"] = ulbName;
 
     if (stateId) ulbMatch["ulbData.state"] = ObjectId(stateId);
-
-    const fifteenthFcQuery = await module.exports.getRawUlbsList19Onwards(year, stateId, ulbName, ulbId, "pdf", category, 0, null);
 
     return [
         { $match: getXviFcPublicMatch(year) },
@@ -318,9 +317,7 @@ module.exports.getRawPdfList19Onwards = async (year, stateId = null, ulbName = n
             }
         },
         { $sort: { fileName: 1, _id: 1 } },
-        { $unionWith: { coll: "ulbs", pipeline: fifteenthFcQuery } },
-        { $skip: Number(skip) },
-        { $limit: Number(limit) }
+        { $facet: { rows: [{ $skip: skip }, { $limit: limit }], total: [{ $count: "count" }] } }
     ];
 };
 

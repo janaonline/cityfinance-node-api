@@ -218,33 +218,29 @@ const getBorrowingYears = ({ ulbId, stateId: state }) => {
 };
 
 // eg: {606aadac4dff55e6c075c507: '2020-21', 606aaf854dff55e6c075d219: '2021-22', ...}
+// Rejects on failure, so the callers can return a server error.
 const getYearsList = async () => {
-	try {
-		const yearsObj = await Year.aggregate([
-			{
-				$group: {
-					_id: null,
-					keyValuePairs: {
-						$push: {
-							k: { $toString: '$_id' },
-							v: '$year',
-						},
+	const yearsObj = await Year.aggregate([
+		{
+			$group: {
+				_id: null,
+				keyValuePairs: {
+					$push: {
+						k: { $toString: '$_id' },
+						v: '$year',
 					},
 				},
 			},
-			{
-				$project: {
-					_id: 0,
-					result: { $arrayToObject: '$keyValuePairs' },
-				},
+		},
+		{
+			$project: {
+				_id: 0,
+				result: { $arrayToObject: '$keyValuePairs' },
 			},
-		]);
+		},
+	]);
 
-		return yearsObj[0].result || {};
-	} catch (error) {
-		console.error('Error in getYearsList(): ', error);
-		return error.message;
-	}
+	return yearsObj[0]?.result || {};
 };
 
 module.exports.getYearsList = getYearsList;
