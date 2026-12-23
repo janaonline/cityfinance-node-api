@@ -11,6 +11,7 @@ const XviFcAnnualAccountSchema = new Schema(
         ulb: { type: Schema.Types.ObjectId, ref: "Ulb" },
         // Year of the accounts (the portal's Financial Year filter). Not the design year.
         yearId: { type: Schema.Types.ObjectId, ref: "Year" },
+        design_year: { type: Schema.Types.ObjectId, ref: "Year" },
         sectionType: { type: String, enum: ["audited", "unaudited"] },
         form_status_id: { type: Number },
         documents: { type: Array, default: [] },

@@ -1318,7 +1318,7 @@ function getCond(ulbId, yearId, type) {
 // PDFs of a public XVI FC annual account, or null if the ULB has none for this year and audit type.
 async function getXviFcSourceFiles(req, ulbId, year, auditType) {
     const account = await XviFcAnnualAccount.findOne(
-        { ulb: ulbId, sectionType: auditType.toLowerCase(), ...getXviFcPublicMatch(year) },
+        { ulb: ulbId, sectionType: auditType.toLowerCase(), ...(await getXviFcPublicMatch(year, ulbId)) },
         { 'documents.docId': 1, 'documents.currentUpload.file.path': 1 }
     ).lean().exec();
     if (!account) return null;

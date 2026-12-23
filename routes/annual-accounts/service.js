@@ -1104,7 +1104,8 @@ const getRawPdfs19Onwards = async (year, state, ulb, ulbId, category, skip = 0, 
   skip = Number(skip);
   limit = Number(limit);
 
-  const [{ rows, total }] = await XviFcAnnualAccount.aggregate(helper.getXviFcPdfList(year, state, ulb, ulbId, skip, limit));
+  const xviFcQuery = await helper.getXviFcPdfList(year, state, ulb, ulbId, skip, limit);
+  const [{ rows, total }] = await XviFcAnnualAccount.aggregate(xviFcQuery);
   if (rows.length === limit) return rows;
 
   const fifteenthFcSkip = Math.max(0, skip - (total[0]?.count || 0));
