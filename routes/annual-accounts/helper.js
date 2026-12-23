@@ -2,6 +2,7 @@ const AnnualAccountData = require("../../models/AnnualAccounts");
 const Year = require("../../models/Year");
 const ObjectId = require("mongoose").Types.ObjectId;
 const { years } = require("../../service/years");
+const { XVIFC_FIRST_DESIGN_YEAR, getPublicUlbs, matchPublicUlbs } = require("../../service/xviFcPublished");
 
 // XVI FC form statuses shown publicly: 5 = Under Review By MoHUA, 7 = Submission Acknowledged By MoHUA.
 const XVIFC_PUBLIC_STATUS_IDS = [5, 7];
@@ -20,11 +21,12 @@ const XVIFC_DOCUMENTS = [
 
 module.exports.XVIFC_DOCUMENTS = XVIFC_DOCUMENTS;
 
-/* Match for XVI FC accounts that can be shown publicly: right year, right status, balance sheet uploaded. */
-const getXviFcPublicMatch = (year) => ({
+/* Match for XVI FC accounts that can be shown publicly: right year, right status, balance sheet uploaded, OM generated. */
+const getXviFcPublicMatch = async (year, ulbId) => ({
     yearId: ObjectId(years[year]),
     form_status_id: { $in: XVIFC_PUBLIC_STATUS_IDS },
     documents: { $elemMatch: { docId: "balance-sheet", "currentUpload.file.path": { $nin: [null, ""] } } },
+    ...matchPublicUlbs(await getPublicUlbs(ulbId), "design_year"),
 });
 
 module.exports.getXviFcPublicMatch = getXviFcPublicMatch;
@@ -274,16 +276,17 @@ module.exports.getRawUlbsList19Onwards = async (year = "2021-22", stateId = null
             // "aaData.modifiedAt": -1
             //   }
             // },
-            ...(limit === null ? [] : [{ $skip: Number(skip) }, { $limit: Number(limit) }])
+            { $skip: Number(skip) },
+            { $limit: Number(limit) }
         ]
     } catch (error) {
         console.error("Failed to create query: ", error);
     }
 };
 
-/* Get the list of ULBs whose raw PDFs are available, 2019-20 onwards: XVI FC first, then 15th FC.
-   Run on XviFcAnnualAccount. Both sources return the same row shape and share one skip/limit. */
-module.exports.getRawPdfList19Onwards = async (year, stateId = null, ulbName = null, ulbId = null, category, skip = 0, limit = 10) => {
+/* Get the list of ULBs whose XVI FC raw PDFs are available. Run on XviFcAnnualAccount.
+   Returns one document: the requested page (same row shape as getRawUlbsList19Onwards) and the total count. */
+module.exports.getXviFcPdfList = async (year, stateId, ulbName, ulbId, skip, limit) => {
     const ulbMatch = { "ulbData.isPublish": true };
 
     if (ulbId) ulbMatch["ulbData._id"] = ObjectId(ulbId);
@@ -291,10 +294,8 @@ module.exports.getRawPdfList19Onwards = async (year, stateId = null, ulbName = n
 
     if (stateId) ulbMatch["ulbData.state"] = ObjectId(stateId);
 
-    const fifteenthFcQuery = await module.exports.getRawUlbsList19Onwards(year, stateId, ulbName, ulbId, "pdf", category, 0, null);
-
     return [
-        { $match: getXviFcPublicMatch(year) },
+        { $match: await getXviFcPublicMatch(year, ulbId) },
         { $project: { ulb: 1, sectionType: 1, updatedAt: 1 } },
         { $lookup: { from: "ulbs", localField: "ulb", foreignField: "_id", as: "ulbData" } },
         { $unwind: "$ulbData" },
@@ -318,9 +319,7 @@ module.exports.getRawPdfList19Onwards = async (year, stateId = null, ulbName = n
             }
         },
         { $sort: { fileName: 1, _id: 1 } },
-        { $unionWith: { coll: "ulbs", pipeline: fifteenthFcQuery } },
-        { $skip: Number(skip) },
-        { $limit: Number(limit) }
+        { $facet: { rows: [{ $skip: skip }, { $limit: limit }], total: [{ $count: "count" }] } }
     ];
 };
 
@@ -422,7 +421,7 @@ module.exports.getRawUlbsList15To18 = async (year = "2015-16", stateId = null, u
     }
 }
 
-/* Get the list of ULBs whose "Budget Pdf" are available. */
+/* Get the list of ULBs whose "Budget Pdf" are available. From 2026-27, only once the ULB's OM is generated. */
 module.exports.getBudgetPdfs = async (year = "2021-22", stateId = null, ulbName = null, ulbId = null, type = "pdf", category, skip = 0, limit = 10) => {
     try {
         const matchCondition = { "isPublish": true };
@@ -431,6 +430,11 @@ module.exports.getBudgetPdfs = async (year = "2021-22", stateId = null, ulbName 
         else if (ulbName) matchCondition['name'] = ulbName;
 
         if (stateId) matchCondition['state'] = ObjectId(stateId);
+
+        if (year >= XVIFC_FIRST_DESIGN_YEAR) {
+            const publicUlbs = await getPublicUlbs(ulbId);
+            matchCondition['_id'] = { $in: publicUlbs.find((item) => item.year === year)?.ulbs || [] };
+        }
 
         const query = [
             { $match: matchCondition },

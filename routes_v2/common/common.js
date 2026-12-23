@@ -8,6 +8,7 @@ const BondIssuerItem = require('../../models/BondIssuerItem');
 const TwentyEightSlbForm = require('../../models/TwentyEightSlbsForm');
 const XviFcSlbForm = require('../../models/XviFcSlbForm');
 const { YEAR_CONSTANTS_IDS } = require('../../util/FormNames');
+const { XVIFC_FIRST_DESIGN_YEAR, getPublicUlbs, matchPublicUlbs } = require('../../service/xviFcPublished');
 module.exports.ALLOWED_SLB_STATUS = [
 	{ status: "APPROVED" },
 	{
@@ -26,6 +27,7 @@ module.exports.ALLOWED_SLB_STATUS = [
 ];
 
 // XVI FC SLBs shown publicly: under review (5) or acknowledged (7) by MoHUA. Exemption stubs hold no data.
+// The ULB's OM must be generated too: use it with matchPublicUlbs().
 module.exports.PUBLISHED_XVIFC_SLB = {
 	currentFormStatus: { $in: [5, 7] },
 	isActive: true,
@@ -110,12 +112,27 @@ module.exports.getLatestBudgetYear = async (req, res) => {
 	}
 };
 
-// Helper: Get distinct budget years
-const getBudgetYears = ({ ulbId: ulb }) => {
+// Helper: Get distinct budget years. From 2026-27, only the budgets of ULBs whose OM is generated count.
+const getBudgetYears = async ({ ulbId: ulb }) => {
 	const condition = {};
 	if (ulb && ObjectId.isValid(ulb)) condition.ulb = new ObjectId(ulb);
 
-	return BudgetDocument.distinct('yearsData.designYear', condition);
+	const publicUlbs = await getPublicUlbs(condition.ulb);
+	const budgetYears = await BudgetDocument.aggregate([
+		{ $match: condition },
+		{ $unwind: '$yearsData' },
+		{
+			$match: {
+				$or: [
+					{ 'yearsData.designYear': { $lt: XVIFC_FIRST_DESIGN_YEAR } },
+					...publicUlbs.map(({ year, ulbs }) => ({ 'yearsData.designYear': year, ulb: { $in: ulbs } })),
+				],
+			},
+		},
+		{ $group: { _id: '$yearsData.designYear' } },
+	]);
+
+	return budgetYears.map(({ _id }) => _id);
 };
 
 /**
@@ -178,8 +195,9 @@ const getSlbYears = async ({ ulb, fetchCeptYears }) => {
 
 // Helper: Get actual years of the published XVI FC slbs. eg: design year 2026-27 has the actuals of 2025-26.
 const getXviFcSlbYears = async (condition) => {
+	const publicMatch = matchPublicUlbs(await getPublicUlbs(condition.ulb), 'year');
 	const [designYearIds, yearsObj] = await Promise.all([
-		XviFcSlbForm.distinct('year', { ...condition, ...module.exports.PUBLISHED_XVIFC_SLB }),
+		XviFcSlbForm.distinct('year', { ...condition, ...module.exports.PUBLISHED_XVIFC_SLB, ...publicMatch }),
 		getYearsList()
 	]);
 
@@ -218,33 +236,29 @@ const getBorrowingYears = ({ ulbId, stateId: state }) => {
 };
 
 // eg: {606aadac4dff55e6c075c507: '2020-21', 606aaf854dff55e6c075d219: '2021-22', ...}
+// Rejects on failure, so the callers can return a server error.
 const getYearsList = async () => {
-	try {
-		const yearsObj = await Year.aggregate([
-			{
-				$group: {
-					_id: null,
-					keyValuePairs: {
-						$push: {
-							k: { $toString: '$_id' },
-							v: '$year',
-						},
+	const yearsObj = await Year.aggregate([
+		{
+			$group: {
+				_id: null,
+				keyValuePairs: {
+					$push: {
+						k: { $toString: '$_id' },
+						v: '$year',
 					},
 				},
 			},
-			{
-				$project: {
-					_id: 0,
-					result: { $arrayToObject: '$keyValuePairs' },
-				},
+		},
+		{
+			$project: {
+				_id: 0,
+				result: { $arrayToObject: '$keyValuePairs' },
 			},
-		]);
+		},
+	]);
 
-		return yearsObj[0].result || {};
-	} catch (error) {
-		console.error('Error in getYearsList(): ', error);
-		return error.message;
-	}
+	return yearsObj[0]?.result || {};
 };
 
 module.exports.getYearsList = getYearsList;

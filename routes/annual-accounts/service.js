@@ -1099,6 +1099,20 @@ let getExcel = async (req, res, data) => {
   }
 };
 
+// Raw PDFs 2019-20 onwards: XVI FC first, then 15th FC. Paged one after the other, as $unionWith does not guarantee the order.
+const getRawPdfs19Onwards = async (year, state, ulb, ulbId, category, skip = 0, limit = 10) => {
+  skip = Number(skip);
+  limit = Number(limit);
+
+  const xviFcQuery = await helper.getXviFcPdfList(year, state, ulb, ulbId, skip, limit);
+  const [{ rows, total }] = await XviFcAnnualAccount.aggregate(xviFcQuery);
+  if (rows.length === limit) return rows;
+
+  const fifteenthFcSkip = Math.max(0, skip - (total[0]?.count || 0));
+  const query = await helper.getRawUlbsList19Onwards(year, state, ulb, ulbId, "pdf", category, fifteenthFcSkip, limit - rows.length);
+  return [...rows, ...(await Ulb.aggregate(query))];
+};
+
 exports.dataset = catchAsync(async (req, res) => {
   try {
     let { year, state, ulb, ulbId, type, category, nature, getQuery, globalName, getCount, skip, limit } = req.query;
@@ -1138,8 +1152,7 @@ exports.dataset = catchAsync(async (req, res) => {
       // 19-20 onwards
       if (Number(year.split("-")[1] > 19)) {
         if (type == 'pdf') {
-          const query = await helper.getRawPdfList19Onwards(year, state, ulb, ulbId, category, skip, limit);
-          finalData = await XviFcAnnualAccount.aggregate(query);
+          finalData = await getRawPdfs19Onwards(year, state, ulb, ulbId, category, skip, limit);
         } else {
           const query = await helper.getRawUlbsList19Onwards(year, state, ulb, ulbId, type, category, skip, limit);
           finalData = await Ulb.aggregate(query);

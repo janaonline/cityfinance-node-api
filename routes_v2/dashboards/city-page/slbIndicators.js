@@ -3,6 +3,7 @@ const FormsJson = require('../../../models/FormsJson');
 const TwentyEightSlbsForm = require('../../../models/TwentyEightSlbsForm');
 const XviFcSlbForm = require('../../../models/XviFcSlbForm');
 const { years } = require('../../../service/years');
+const { getPublicUlbs, matchPublicUlbs } = require('../../../service/xviFcPublished');
 const { ALLOWED_SLB_STATUS, PUBLISHED_XVIFC_SLB, getYearsList } = require('../../common/common');
 const UNIT_TYPE = {
     'lpcd': 'litres per capita per day (lpcd)',
@@ -99,10 +100,10 @@ const getTwentyEightSlbData = (ulb, compUlb, designYear, type) => {
 
 // Returns [nationalAvg, ulbData, compUlbData] - design year 2026-27 onwards.
 const getXviFcSlbData = async (ulb, compUlb, designYear, type) => {
-    const indicators = await getXviFcIndicators(designYear, type);
+    const [indicators, publicUlbs] = await Promise.all([getXviFcIndicators(designYear, type), getPublicUlbs()]);
     if (!indicators.length) return [];
 
-    const condition = { ...PUBLISHED_XVIFC_SLB, year: ObjectId(designYear) };
+    const condition = { ...PUBLISHED_XVIFC_SLB, year: ObjectId(designYear), ...matchPublicUlbs(publicUlbs, 'year') };
     const ulbIds = [ulb, compUlb].filter(id => id && ObjectId.isValid(id));
     const averages = indicators.map(({ key }) => [key, { $avg: `$data.${key}.actual` }]);
 
@@ -117,7 +118,8 @@ const getXviFcSlbData = async (ulb, compUlb, designYear, type) => {
     ]);
 
     const getUlbData = (ulbId) => {
-        const form = forms.find(({ ulb }) => String(ulb?._id) === String(ulbId));
+        // equals() also matches upper-case ids.
+        const form = forms.find(({ ulb }) => ulb?._id.equals(ulbId));
         if (!form) return [];
 
         return indicators.map(({ key, label, meta, placeholder }) => ({
