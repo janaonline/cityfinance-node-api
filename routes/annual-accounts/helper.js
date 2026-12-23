@@ -3,6 +3,32 @@ const Year = require("../../models/Year");
 const ObjectId = require("mongoose").Types.ObjectId;
 const { years } = require("../../service/years");
 
+// XVI FC form statuses shown publicly: 5 = Under Review By MoHUA, 7 = Submission Acknowledged By MoHUA.
+const XVIFC_PUBLIC_STATUS_IDS = [5, 7];
+
+// XVI FC documents in display order. The first six use the same names as the 15th FC files.
+const XVIFC_DOCUMENTS = [
+    { docId: "balance-sheet", name: "Balance Sheet" },
+    { docId: "balance-sheet-schedules", name: "Schedules To Balance Sheet" },
+    { docId: "income-expenditure", name: "Income And Expenditure" },
+    { docId: "income-statement-schedules", name: "Schedules To Income And Expenditure" },
+    { docId: "cash-flow", name: "Cash Flow Statement" },
+    { docId: "auditors-report", name: "Auditor Report" },
+    { docId: "receipts-and-payments-statement", name: "Receipts And Payments Statement" },
+    { docId: "notes-to-accounts", name: "Notes To Accounts" },
+];
+
+module.exports.XVIFC_DOCUMENTS = XVIFC_DOCUMENTS;
+
+/* Match for XVI FC accounts that can be shown publicly: right year, right status, balance sheet uploaded. */
+const getXviFcPublicMatch = (year) => ({
+    yearId: ObjectId(years[year]),
+    form_status_id: { $in: XVIFC_PUBLIC_STATUS_IDS },
+    documents: { $elemMatch: { docId: "balance-sheet", "currentUpload.file.path": { $nin: [null, ""] } } },
+});
+
+module.exports.getXviFcPublicMatch = getXviFcPublicMatch;
+
 /* Get the list of basic details of ULBs present in "UlbLedger" i.e "Standardised Excel".*/
 module.exports.getStandardizedUlbsList = async (ulbName = null, ulbId = null, stateId = null, year = "2021-22", skip = 0, limit = 10) => {
     try {
@@ -86,7 +112,8 @@ module.exports.getStandardizedUlbsList = async (ulbName = null, ulbId = null, st
     }
 };
 
-/* Get the list of basic details of ULBs whose "Raw files" are available. (2019 onwards) */
+/* Get the list of basic details of ULBs whose "Raw files" are available. (2019 onwards)
+   Pass limit = null to get the query without paging. */
 module.exports.getRawUlbsList19Onwards = async (year = "2021-22", stateId = null, ulbName = null, ulbId = null, type = "pdf", category, skip = 0, limit = 10) => {
     try {
         const matchCondition = {};
@@ -247,12 +274,54 @@ module.exports.getRawUlbsList19Onwards = async (year = "2021-22", stateId = null
             // "aaData.modifiedAt": -1
             //   }
             // },
-            { $skip: Number(skip) },
-            { $limit: Number(limit) }
+            ...(limit === null ? [] : [{ $skip: Number(skip) }, { $limit: Number(limit) }])
         ]
     } catch (error) {
         console.error("Failed to create query: ", error);
     }
+};
+
+/* Get the list of ULBs whose raw PDFs are available, 2019-20 onwards: XVI FC first, then 15th FC.
+   Run on XviFcAnnualAccount. Both sources return the same row shape and share one skip/limit. */
+module.exports.getRawPdfList19Onwards = async (year, stateId = null, ulbName = null, ulbId = null, category, skip = 0, limit = 10) => {
+    const ulbMatch = { "ulbData.isPublish": true };
+
+    if (ulbId) ulbMatch["ulbData._id"] = ObjectId(ulbId);
+    else if (ulbName) ulbMatch["ulbData.name"] = ulbName;
+
+    if (stateId) ulbMatch["ulbData.state"] = ObjectId(stateId);
+
+    const fifteenthFcQuery = await module.exports.getRawUlbsList19Onwards(year, stateId, ulbName, ulbId, "pdf", category, 0, null);
+
+    return [
+        { $match: getXviFcPublicMatch(year) },
+        { $project: { ulb: 1, sectionType: 1, updatedAt: 1 } },
+        { $lookup: { from: "ulbs", localField: "ulb", foreignField: "_id", as: "ulbData" } },
+        { $unwind: "$ulbData" },
+        { $match: ulbMatch },
+        { $lookup: { from: "states", localField: "ulbData.state", foreignField: "_id", as: "stateData" } },
+        { $unwind: "$stateData" },
+        // The portal spells it "unAudited"; XVI FC stores "unaudited".
+        { $addFields: { auditType: { $cond: [{ $eq: ["$sectionType", "unaudited"] }, "unAudited", "audited"] } } },
+        {
+            $project: {
+                _id: "$ulbData._id",
+                auditType: 1,
+                fileName: { $concat: ["$stateData.name", "_", "$ulbData.name", "_", year, "_", "$auditType"] },
+                fileUrl: null,
+                modifiedAt: "$updatedAt",
+                state: "$stateData.name",
+                type: "pdf",
+                ulbId: "$ulbData._id",
+                ulbName: "$ulbData.name",
+                year: year
+            }
+        },
+        { $sort: { fileName: 1, _id: 1 } },
+        { $unionWith: { coll: "ulbs", pipeline: fifteenthFcQuery } },
+        { $skip: Number(skip) },
+        { $limit: Number(limit) }
+    ];
 };
 
 /* Get the list of basic details of ULBs whose "Raw files" are available. (2015 to 2018) */

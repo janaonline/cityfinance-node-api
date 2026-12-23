@@ -6,6 +6,7 @@ const BudgetDocument = require('../../models/budgetDocument');
 const Indicator = require('../../models/indicators');
 const BondIssuerItem = require('../../models/BondIssuerItem');
 const TwentyEightSlbForm = require('../../models/TwentyEightSlbsForm');
+const XviFcSlbForm = require('../../models/XviFcSlbForm');
 const { YEAR_CONSTANTS_IDS } = require('../../util/FormNames');
 module.exports.ALLOWED_SLB_STATUS = [
 	{ status: "APPROVED" },
@@ -23,6 +24,14 @@ module.exports.ALLOWED_SLB_STATUS = [
 	},
 	{ currentFormStatus: { $in: [3, 4, 6] } }
 ];
+
+// XVI FC SLBs shown publicly: under review (5) or acknowledged (7) by MoHUA. Exemption stubs hold no data.
+module.exports.PUBLISHED_XVIFC_SLB = {
+	currentFormStatus: { $in: [5, 7] },
+	isActive: true,
+	isDeleted: { $ne: true },
+	isExemptionStub: { $ne: true },
+};
 
 // Returns latest audited/ unAudited year with data.
 module.exports.getLatestAfsYear = async (req, res) => {
@@ -110,11 +119,12 @@ const getBudgetYears = ({ ulbId: ulb }) => {
 };
 
 /**
- * SLBs data is available in "indicators" and "twentyeightslbforms" collection.
+ * SLBs data is available in "indicators", "twentyeightslbforms" and "xvifc_slb_forms" collection.
  * "indicators": data uploaded to DB - CEPT data.
  * "twentyeightslbforms": data uploaded by ULBs (design year 2021-22 onwards).
- * if "fetchCeptYears" from req.query is true then only return distinct years from "indicators" collection.
- * else return combination of both "indicators" & "twentyeightslbforms".
+ * "xvifc_slb_forms": data uploaded by ULBs (design year 2026-27 onwards).
+ * if "fetchCeptYears" from req.query is true then skip the years from "twentyeightslbforms" collection.
+ * else return combination of all three.
  */
 module.exports.getLatestSlbYear = async (req, res) => {
 	try {
@@ -139,9 +149,13 @@ const getSlbYears = async ({ ulb, fetchCeptYears }) => {
 	const condition = {};
 	if (ulb && ObjectId.isValid(ulb)) condition.ulb = new ObjectId(ulb);
 
-	// Return years from only "indicators" collection.
+	// Skip years from "twentyeightslbforms" collection.
 	if (fetchCeptYears === 'true') {
-		return Indicator.distinct('year', condition);
+		const [ceptYears, xviFcYears] = await Promise.all([
+			Indicator.distinct('year', condition),
+			getXviFcSlbYears(condition)
+		]);
+		return [...new Set([...ceptYears, ...xviFcYears])];
 	}
 
 	const condition2 = {
@@ -149,16 +163,30 @@ const getSlbYears = async ({ ulb, fetchCeptYears }) => {
 		$or: this.ALLOWED_SLB_STATUS
 	}
 
-	let [before_2021_22, after_2021_22] = await Promise.all([
+	let [before_2021_22, after_2021_22, xviFcYears] = await Promise.all([
 		Indicator.distinct('year', condition),
-		TwentyEightSlbForm.distinct('data.actual.year', condition2)
+		TwentyEightSlbForm.distinct('data.actual.year', condition2),
+		getXviFcSlbYears(condition)
 	]);
 
 	after_2021_22 = !Array.isArray(after_2021_22) ?
 		[] :
 		after_2021_22.map((yearId) => YEAR_CONSTANTS_IDS[yearId]);
 
-	return [...before_2021_22, ...after_2021_22];
+	return [...new Set([...before_2021_22, ...after_2021_22, ...xviFcYears])];
+};
+
+// Helper: Get actual years of the published XVI FC slbs. eg: design year 2026-27 has the actuals of 2025-26.
+const getXviFcSlbYears = async (condition) => {
+	const [designYearIds, yearsObj] = await Promise.all([
+		XviFcSlbForm.distinct('year', { ...condition, ...module.exports.PUBLISHED_XVIFC_SLB }),
+		getYearsList()
+	]);
+
+	return designYearIds
+		.map((id) => yearsObj[id])
+		.filter(Boolean)
+		.map((designYear) => designYear.split('-').map((y) => Number(y) - 1).join('-'));
 };
 
 // Returns latest bond issuer year with data.
@@ -218,6 +246,8 @@ const getYearsList = async () => {
 		return error.message;
 	}
 };
+
+module.exports.getYearsList = getYearsList;
 
 // Returns last modified date from ledgerLogs.
 module.exports.getLastModifiedDate = async (req, res) => {
