@@ -8,10 +8,12 @@ const mongoose = require('mongoose');
 const ObjectId = mongoose.Types.ObjectId;
 const moment = require('moment');
 const AnnualAccountData = require('../../models/AnnualAccounts')
+const XviFcAnnualAccount = require('../../models/XviFcAnnualAccount')
 const Year = require('../../models/Year')
 const { years } = require("../../service/years");
 const app_config = require("../../config/app_config");
 const { createFileDownloadToken } = require('../../util/file-token');
+const { XVIFC_DOCUMENTS, getXviFcPublicMatch } = require('../annual-accounts/helper');
 
 module.exports.create = async (req, res) => {
     let user = req.decoded;
@@ -1313,11 +1315,37 @@ function getCond(ulbId, yearId, type) {
     return cond;
 }
 
+// PDFs of a public XVI FC annual account, or null if the ULB has none for this year and audit type.
+// Without an audit type: the audited account, else the unaudited one.
+async function getXviFcSourceFiles(req, ulbId, year, auditType) {
+    const condition = { ulb: ulbId, ...(await getXviFcPublicMatch(year, ulbId)) };
+    if (auditType) condition.sectionType = auditType.toLowerCase();
+
+    const account = await XviFcAnnualAccount.findOne(
+        condition,
+        { sectionType: 1, 'documents.docId': 1, 'documents.currentUpload.file.path': 1 }
+    ).sort({ sectionType: 1 }).lean().exec();
+    if (!account) return null;
+
+    const pathByDocId = new Map(account.documents.map((doc) => [doc.docId, doc.currentUpload?.file?.path]));
+    const uploaded = XVIFC_DOCUMENTS.filter(({ docId }) => pathByDocId.get(docId));
+    const pdf = await Promise.all(
+        uploaded.map(async ({ docId, name }) => ({
+            name,
+            url: await getSignedFileUrl(req, { url: pathByDocId.get(docId) }),
+        }))
+    );
+    // The portal spells it "unAudited"; XVI FC stores "unaudited".
+    return { pdf, excel: [], type: auditType || (account.sectionType === 'audited' ? 'audited' : 'unAudited') };
+}
+
 async function getAnnualAccounts(req, ulbId, year, auditType) {
     const yearId = years[year];
     let doc;
     let type = auditType || 'audited';
     const targetUlbId = Array.isArray(ulbId) && ulbId.length ? ulbId[0] : ulbId;
+    const xviFcFiles = await getXviFcSourceFiles(req, targetUlbId, year, auditType);
+    if (xviFcFiles) return xviFcFiles;
     // console.log("type --->", type)
     if (type === 'audited') {
         let res = await AnnualAccountData.findOne(getCond(ulbId, yearId, 'audited'), { audited: 1 }).lean().exec();

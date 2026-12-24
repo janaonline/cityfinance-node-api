@@ -1,4 +1,5 @@
 const AnnualAccountData = require("../../models/AnnualAccounts");
+const XviFcAnnualAccount = require("../../models/XviFcAnnualAccount");
 const ActionPlan = require('../../models/ActionPlans')
 const WaterRejuvenation = require('../../models/WaterRejenuvation&Recycling')
 const DUR = require('../../models/UtilizationReport')
@@ -1098,12 +1099,27 @@ let getExcel = async (req, res, data) => {
   }
 };
 
+// Raw PDFs 2019-20 onwards: XVI FC first, then 15th FC. Paged one after the other, as $unionWith does not guarantee the order.
+const getRawPdfs19Onwards = async (year, state, ulb, ulbId, category, skip = 0, limit = 10) => {
+  skip = Number(skip);
+  limit = Number(limit);
+
+  const xviFcQuery = await helper.getXviFcPdfList(year, state, ulb, ulbId, skip, limit);
+  const [{ rows, total }] = await XviFcAnnualAccount.aggregate(xviFcQuery);
+  if (rows.length === limit) return rows;
+
+  const fifteenthFcSkip = Math.max(0, skip - (total[0]?.count || 0));
+  const query = await helper.getRawUlbsList19Onwards(year, state, ulb, ulbId, "pdf", category, fifteenthFcSkip, limit - rows.length);
+  return [...rows, ...(await Ulb.aggregate(query))];
+};
+
 exports.dataset = catchAsync(async (req, res) => {
   try {
     let { year, state, ulb, ulbId, type, category, nature, getQuery, globalName, getCount, skip, limit } = req.query;
     let finalData = [];
 
-    if (globalName) limit = 5000;
+    // Search filters the file names after the query, so fetch every row (15th FC + XVI FC).
+    if (globalName) limit = 10000;
 
     if (!category || !year || !type) {
       return res.status(400).json({
@@ -1135,8 +1151,12 @@ exports.dataset = catchAsync(async (req, res) => {
     if (type == 'pdf' || type == 'excel') {
       // 19-20 onwards
       if (Number(year.split("-")[1] > 19)) {
-        const query = await helper.getRawUlbsList19Onwards(year, state, ulb, ulbId, type, category, skip, limit);
-        finalData = await Ulb.aggregate(query);
+        if (type == 'pdf') {
+          finalData = await getRawPdfs19Onwards(year, state, ulb, ulbId, category, skip, limit);
+        } else {
+          const query = await helper.getRawUlbsList19Onwards(year, state, ulb, ulbId, type, category, skip, limit);
+          finalData = await Ulb.aggregate(query);
+        }
       }
 
       // 2015-16 to 2018-19
