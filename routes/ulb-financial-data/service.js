@@ -1316,11 +1316,15 @@ function getCond(ulbId, yearId, type) {
 }
 
 // PDFs of a public XVI FC annual account, or null if the ULB has none for this year and audit type.
+// Without an audit type: the audited account, else the unaudited one.
 async function getXviFcSourceFiles(req, ulbId, year, auditType) {
+    const condition = { ulb: ulbId, ...(await getXviFcPublicMatch(year, ulbId)) };
+    if (auditType) condition.sectionType = auditType.toLowerCase();
+
     const account = await XviFcAnnualAccount.findOne(
-        { ulb: ulbId, sectionType: auditType.toLowerCase(), ...(await getXviFcPublicMatch(year, ulbId)) },
-        { 'documents.docId': 1, 'documents.currentUpload.file.path': 1 }
-    ).lean().exec();
+        condition,
+        { sectionType: 1, 'documents.docId': 1, 'documents.currentUpload.file.path': 1 }
+    ).sort({ sectionType: 1 }).lean().exec();
     if (!account) return null;
 
     const pathByDocId = new Map(account.documents.map((doc) => [doc.docId, doc.currentUpload?.file?.path]));
@@ -1331,7 +1335,8 @@ async function getXviFcSourceFiles(req, ulbId, year, auditType) {
             url: await getSignedFileUrl(req, { url: pathByDocId.get(docId) }),
         }))
     );
-    return { pdf, excel: [], type: auditType };
+    // The portal spells it "unAudited"; XVI FC stores "unaudited".
+    return { pdf, excel: [], type: auditType || (account.sectionType === 'audited' ? 'audited' : 'unAudited') };
 }
 
 async function getAnnualAccounts(req, ulbId, year, auditType) {
@@ -1339,10 +1344,8 @@ async function getAnnualAccounts(req, ulbId, year, auditType) {
     let doc;
     let type = auditType || 'audited';
     const targetUlbId = Array.isArray(ulbId) && ulbId.length ? ulbId[0] : ulbId;
-    if (auditType) {
-        const xviFcFiles = await getXviFcSourceFiles(req, targetUlbId, year, auditType);
-        if (xviFcFiles) return xviFcFiles;
-    }
+    const xviFcFiles = await getXviFcSourceFiles(req, targetUlbId, year, auditType);
+    if (xviFcFiles) return xviFcFiles;
     // console.log("type --->", type)
     if (type === 'audited') {
         let res = await AnnualAccountData.findOne(getCond(ulbId, yearId, 'audited'), { audited: 1 }).lean().exec();
